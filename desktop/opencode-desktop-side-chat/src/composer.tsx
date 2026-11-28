@@ -1,13 +1,12 @@
 import type { CommandInfo, FileListOutput, ModelInfo } from "@opencode/client"
 import type { Context, MountedSession } from "@opencode/plugin/gui"
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { batch, createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import type { Upload } from "./attachments"
-import { mentionKey, mentionLabel, mentionOptions, type Mention } from "./mentions"
+import { findTrigger, mentionKey, mentionLabel, mentionOptions, mentionSearchWord, type Mention, type MentionTrigger } from "./mentions"
 import { ModelPicker } from "./model-picker"
 import type { modelOptions } from "./models"
 
 type Suggestion = { value: string; label: string; description?: string; group?: string; mention?: Mention }
-type Trigger = { kind: "mention" | "command"; start: number; end: number; query: string }
 
 type Props = {
   ctx: Context
@@ -41,20 +40,6 @@ type Props = {
   onStop: () => void
 }
 
-function findTrigger(value: string, caret: number): Trigger | undefined {
-  const before = value.slice(0, caret)
-  const mention = /(?:^|\s)@([^\s@]*)$/.exec(before)
-  if (mention) {
-    const start = before.length - mention[1].length - 1
-    const rest = /^[^\s@]*/.exec(value.slice(caret))?.[0] ?? ""
-    return { kind: "mention", start, end: caret + rest.length, query: mention[1] }
-  }
-  const command = /^\s*\/([^\s/]*)$/.exec(before)
-  if (command && !/\S/.test(value.slice(caret))) {
-    return { kind: "command", start: before.lastIndexOf("/"), end: caret, query: command[1] }
-  }
-}
-
 export function SideComposer(props: Props) {
   const ui = props.ctx.ui
   const [caret, setCaret] = createSignal(0)
@@ -62,8 +47,9 @@ export function SideComposer(props: Props) {
   const [dismissed, setDismissed] = createSignal(false)
   const [selected, setSelected] = createSignal(0)
   const [files, setFiles] = createSignal<Pick<FileListOutput["data"][number], "path" | "type">[]>([])
-  const [searching, setSearching] = createSignal(false)
-  const [searchError, setSearchError] = createSignal(false)
+  const [fileSearching, setFileSearching] = createSignal(false)
+  const [fileSearchError, setFileSearchError] = createSignal(false)
+  const [sessionSearch, setSessionSearch] = createSignal<{ word: string; failed: boolean }>()
   let editor: HTMLTextAreaElement | undefined
   let picker: HTMLInputElement | undefined
 
@@ -74,9 +60,23 @@ export function SideComposer(props: Props) {
     editor.style.height = `${Math.min(editor.scrollHeight, 200)}px`
   })
 
-  const trigger = createMemo(() => focused() && !dismissed() && !props.disabled
-    ? findTrigger(props.draft, caret())
+  // Only an already-open mention can continue across spaces.
+  const trigger = createMemo<MentionTrigger | undefined>(previous => focused() && !dismissed() && !props.disabled
+    ? findTrigger(props.draft, caret(), previous?.kind === "mention")
     : undefined)
+  const sessionWord = createMemo(() => {
+    const active = trigger()
+    return active?.kind === "mention" ? mentionSearchWord(active.query) : undefined
+  })
+  const fileQuery = createMemo(() => {
+    const active = trigger()
+    return active?.kind === "mention" && !/\s/.test(active.query) ? active.query : undefined
+  })
+  const sessionSearching = () => sessionWord() !== undefined && sessionSearch()?.word !== sessionWord()
+  const searching = () => sessionSearching() || (fileQuery() !== undefined && fileSearching())
+  const searchError = () => (sessionWord() !== undefined && sessionSearch()?.failed) ||
+    (fileQuery() !== undefined && fileSearchError())
+
   const suggestions = createMemo<Suggestion[]>(() => {
     const active = trigger()
     if (!active) return []
@@ -88,6 +88,9 @@ export function SideComposer(props: Props) {
         skills: data.location.skill.list(location) ?? [],
         agents: data.location.agent.list(location) ?? [],
         sessions: data.session.list(), files: files(), currentID: props.session.id, directory: props.session.directory,
+        projectID: data.session.get(props.session.id)?.projectID,
+        openSessionIDs: new Set(props.ctx.tabs.list().flatMap(tab =>
+          tab.session?.server.id === props.session.server.id ? [tab.session.id] : [])),
       })
     }
     const query = active.query.toLowerCase()
@@ -98,12 +101,49 @@ export function SideComposer(props: Props) {
   })
 
   createEffect(() => {
-    const active = trigger()
+    trigger()
     setSelected(0)
+  })
+  createEffect(() => {
+    const active = trigger()
+    if (active?.kind === "mention" && /\s/.test(active.query) && !sessionSearching() && !suggestions().length) {
+      setDismissed(true)
+    }
+  })
+
+  createEffect(() => {
+    const word = sessionWord()
+    setSessionSearch(undefined)
+    if (word === undefined) return
+
+    const { client, data } = props.session.server
+    const controller = new AbortController()
+    const signal = controller.signal
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await client.session.list({ parentID: null, archived: false, limit: 50,
+          ...(word ? { search: word } : {}) }, { signal })
+        if (signal.aborted) return
+        batch(() => {
+          for (const item of result.data) data.session.remember(item)
+          setSessionSearch({ word, failed: false })
+        })
+      } catch {
+        if (!signal.aborted) setSessionSearch({ word, failed: true })
+      }
+    }, 120)
+    onCleanup(() => {
+      window.clearTimeout(timer)
+      controller.abort()
+    })
+  })
+
+  createEffect(() => {
+    const query = fileQuery()
     setFiles([])
-    setSearching(active?.kind === "mention")
-    setSearchError(false)
-    if (active?.kind !== "mention") return
+    setFileSearching(query !== undefined)
+    setFileSearchError(false)
+    if (query === undefined) return
 
     const session = props.session
     const controller = new AbortController()
@@ -117,20 +157,15 @@ export function SideComposer(props: Props) {
         data.location.skill.sync(location),
         data.location.agent.sync(location),
         (async () => {
-          const result = active.query
-            ? await client.file.find({ location, query: active.query, limit: 12 }, { signal })
+          const result = query
+            ? await client.file.find({ location, query, limit: 12 }, { signal })
             : await client.file.list({ location }, { signal })
           if (!signal.aborted) setFiles(result.data.slice(0, 12))
         })(),
-        (async () => {
-          const result = await client.session.list({ parentID: null, archived: false, limit: 50,
-            ...(active.query ? { search: active.query } : {}) }, { signal })
-          if (!signal.aborted) result.data.forEach(data.session.remember)
-        })(),
       ])
       if (!signal.aborted) {
-        setSearchError(results.some(result => result.status === "rejected"))
-        setSearching(false)
+        setFileSearchError(results.some(result => result.status === "rejected"))
+        setFileSearching(false)
       }
     }, 120)
     onCleanup(() => {
@@ -140,9 +175,11 @@ export function SideComposer(props: Props) {
   })
 
   function replace(start: number, end: number, text: string) {
-    props.onDraft(props.draft.slice(0, start) + text + props.draft.slice(end))
     const position = start + text.length
-    setCaret(position)
+    batch(() => {
+      props.onDraft(props.draft.slice(0, start) + text + props.draft.slice(end))
+      setCaret(position)
+    })
     queueMicrotask(() => {
       editor?.focus()
       editor?.setSelectionRange(position, position)
@@ -286,7 +323,10 @@ export function SideComposer(props: Props) {
               onMouseEnter={() => setSelected(index())}
               onClick={() => take(option)}
             >
-              <span>{option.label}</span>
+              <span class="oc-side-suggestion-label">
+                <Show when={typeof option.mention === "object" && option.mention.type === "session"}><ui.Icon name="comment" size="small" /></Show>
+                <span>{option.label}</span>
+              </span>
               <Show when={option.description}><small>{option.description}</small></Show>
             </button>
           </>}</For>
@@ -298,6 +338,7 @@ export function SideComposer(props: Props) {
           <For each={props.mentions}>{mention => (
             <button type="button" class="oc-side-chip" title={typeof mention === "string" ? mention : mention.value} aria-label={`Remove mention ${mentionLabel(mention)}`} disabled={props.preparing}
               onClick={() => props.onRemoveMention(mentionKey(mention))}>
+              <Show when={typeof mention !== "string" && mention.type === "session"}><ui.Icon name="comment" size="small" /></Show>
               <span>@{mentionLabel(mention)}</span><ui.Icon name="close" size="small" />
             </button>
           )}</For>
@@ -318,15 +359,15 @@ export function SideComposer(props: Props) {
         value={props.draft}
         disabled={props.disabled}
         rows={2}
-        onFocus={event => { setFocused(true); setCaret(event.currentTarget.selectionStart) }}
+        onFocus={event => batch(() => { setCaret(event.currentTarget.selectionStart); setFocused(true) })}
         onBlur={() => setFocused(false)}
         onSelect={event => setCaret(event.currentTarget.selectionStart)}
-        onInput={event => {
+        onInput={event => batch(() => {
           const input = event.currentTarget
           props.onDraft(input.value)
           setCaret(input.selectionStart)
           setDismissed(false)
-        }}
+        })}
         onKeyDown={keyDown}
         onKeyUp={event => setCaret(event.currentTarget.selectionStart)}
         onDragOver={event => { if (event.dataTransfer?.types.includes("Files")) event.preventDefault() }}

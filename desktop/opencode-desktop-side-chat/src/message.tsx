@@ -1,7 +1,8 @@
 import type { Context } from "@opencode/plugin/gui"
 import type { SessionMessageInfo } from "@opencode/client"
-import { createSignal, For, Index, Show } from "solid-js"
+import { createMemo, createSignal, For, Index, Show } from "solid-js"
 import type { Line } from "./conversation"
+import { sessionMentions } from "./mentions"
 import { duration, tokensPerSecond } from "./session-turn"
 
 export function SideMessage(props: {
@@ -9,11 +10,14 @@ export function SideMessage(props: {
   line: Line
   messages: readonly SessionMessageInfo[]
   modelName: (provider: string, id: string) => string
+  sessionTitle?: (id: string) => string | undefined
+  openSession?: (id: string) => void
   quote: (text: string) => void
 }) {
   let article: HTMLElement | undefined
   const ui = props.ctx.ui
   const [copied, setCopied] = createSignal(false)
+  const mentions = createMemo(() => props.line.role === "user" ? sessionMentions(props.line.text) : [])
   const message = () => props.line.message
   const userFiles = () => { const value = message(); return value?.type === "user" ? value.files ?? [] : [] }
   const assistant = () => { const value = message(); return value?.type === "assistant" ? value : undefined }
@@ -86,7 +90,18 @@ export function SideMessage(props: {
           }}</Show>
         </>}</Index>
       </>}</Show>
-    }><div class="oc-side-prompt">{props.line.text}</div></Show>
+    }><div class="oc-side-prompt">
+      <For each={mentions()}>{(match, index) => {
+        const title = () => props.sessionTitle?.(match.id)
+        return <>
+          {props.line.text.slice(mentions()[index() - 1]?.end ?? 0, match.start)}
+          <Show when={title() !== undefined} fallback={<code class="oc-side-session-id" title={match.id}>{match.text}</code>}>
+            <button type="button" class="oc-side-session-link" title={match.id} onClick={() => props.openSession?.(match.id)}>@{title()}</button>
+          </Show>
+        </>
+      }}</For>
+      {props.line.text.slice(mentions().at(-1)?.end ?? 0)}
+    </div></Show>
     <footer class="oc-side-message-actions">
       <ui.Tooltip value={copied() ? "Copied" : props.line.role === "user" ? "Copy message" : "Copy response"}>
         <ui.IconButton icon={copied() ? "check" : "copy"} label={props.line.role === "user" ? "Copy message" : "Copy response"} size="small" disabled={!props.line.text} onClick={() => void copy()} />

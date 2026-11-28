@@ -22,7 +22,7 @@ import { appendQuote, MAX_QUOTE_LENGTH, quoteDraft } from "./selection-text"
 import { SideSelectionQuote } from "./side-selection-quote"
 import { filterPrediction, FollowupsContract, hasAssistantReply, latestTurn, shouldAutoSuggest, withLegacyMessages, type FollowupsService } from "./followups"
 import { installSideChatActivity } from "./activity"
-import { ContextMention, mentionKey, mentionPayload } from "./mentions"
+import { ContextMention, mentionKey, mentionPayload, sessionMentions } from "./mentions"
 import { hasRunningDescendant, markSeenIdle, sideTabStatus, type SideTabStatus } from "./unread"
 import { buildTitlePrompt, firstNamingPrompt, isPlaceholderTitle, parseGeneratedTitle, resolveSideChatTitle } from "./titles"
 
@@ -258,6 +258,17 @@ export default Plugin.define({
       const [lastSubmitted, setLastSubmitted] = createSignal(0)
       const [messages, setMessages] = createSignal<SessionMessageInfo[]>([])
       const [olderCursor, setOlderCursor] = createSignal<string>()
+      const syncedMentions = new Set<string>()
+      createEffect(on(messages, items => {
+        for (const item of items) {
+          if (item.type !== "user") continue
+          for (const { id } of sessionMentions(item.text)) {
+            if (syncedMentions.has(id) || data.session.get(id) || data.session.missing(id)) continue
+            syncedMentions.add(id)
+            void data.session.sync(id, { children: false }).catch(() => undefined)
+          }
+        }
+      }))
       let titleRequest: AbortController | undefined
       onCleanup(() => titleRequest?.abort())
       let scroller: HTMLDivElement | undefined
@@ -297,7 +308,7 @@ export default Plugin.define({
       const lines = createMemo(() => [...legacyLines(saved.value?.turns ?? []), ...conversationLines(messages())])
       const permissions = () => {
         const id = sideID()
-        return id ? data.session.permission.list(id) : []
+        return id ? data.session.permission.list(id) ?? [] : []
       }
       const forms = () => {
         const id = sideID()
@@ -306,9 +317,9 @@ export default Plugin.define({
       const running = () => {
         const id = sideID()
         if (!id) return false
-        return data.session.status(id) === "running" || data.session.pending.list(id).some(item =>
+        return data.session.status(id) === "running" || (data.session.pending.list(id)?.some(item =>
           data.session.pending.status(id, item.id) === "starting",
-        )
+        ) ?? false)
       }
       const [workerIDs, setWorkerIDs] = createSignal<string[]>([])
       const [workerRefresh, setWorkerRefresh] = createSignal(0)
@@ -859,6 +870,8 @@ export default Plugin.define({
                   <Show when={row(id).type === "message" ? row(id) as Extract<ReturnType<typeof rows>[number], { type: "message" }> : undefined}>{item =>
                     <SideMessage ctx={ctx} line={item().line} messages={messages()}
                       modelName={(provider, modelID) => models().find(model => model.providerID === provider && model.id === modelID)?.name ?? modelID}
+                      sessionTitle={id => data.session.get(id)?.title}
+                      openSession={id => ctx.tabs.open({ server: server.id, id }, { focus: true })}
                       quote={quoteIntoDraft} />
                   }</Show>
                 </>}</For>

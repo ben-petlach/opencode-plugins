@@ -317,6 +317,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.oc-side-chip > svg,
+.oc-side-suggestion-label > svg { flex-shrink: 0; }
 .oc-side-suggestions {
   position: absolute;
   bottom: calc(100% + 5px);
@@ -343,6 +345,8 @@
 .oc-side-suggestions button[aria-selected="true"] {
   background: var(--surface-base-hover, var(--surface-base));
 }
+.oc-side-suggestion-label { display: flex; align-items: center; gap: 6px; }
+.oc-side-suggestion-label > svg { color: var(--text-weak); }
 .oc-side-suggestions small,
 .oc-side-suggestions p {
   color: var(--text-weak);
@@ -375,6 +379,22 @@
   background: var(--v2-background-bg-layer-02, var(--surface-raised-base));
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.oc-side-session-link {
+  display: inline;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--v2-text-text-muted, var(--text-weak));
+  font: inherit;
+  font-weight: 500;
+  text-align: inherit;
+  white-space: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.oc-side-session-link:hover { text-decoration: underline; }
+.oc-side-session-id { font-family: var(--font-family-mono, monospace); }
 .oc-side-message-actions {
   display: flex; align-items: center; gap: 6px; min-height: 24px; margin-top: 8px;
   opacity: 0; transition: opacity 100ms ease-out; cursor: default;

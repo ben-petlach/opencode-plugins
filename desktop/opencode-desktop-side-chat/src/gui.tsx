@@ -581,39 +581,27 @@ export default Plugin.define({
         })
       })
 
-      async function chooseModel() {
-        const current = modelKey(model())
-        let preferences
+      async function loadModelOptions() {
         try {
-          preferences = parseModelPreferences(await ctx.main(ModelPreferences).read({ signal: ctx.signal }))
+          const preferences = parseModelPreferences(await ctx.main(ModelPreferences).read({ signal: ctx.signal }))
+          return modelOptions(models(), preferences, providerName)
         } catch (error) {
           report("Couldn’t load main chat model shortlist", error)
-          return
         }
-        const options = modelOptions(models(), preferences, providerName)
-        const key = await ctx.dialogs.select({
-          title: "Choose side chat model",
-          placeholder: "Search models",
-          options,
-          current,
-        })
+      }
+
+      function chooseModel(key: string) {
         const selected = models().find(item => modelKey(item) === key)
-        if (!selected || key === current || running() || activity()) return
+        if (!selected || key === modelKey(model()) || running() || activity()) return
         saved.update(thread => {
           thread.model = { id: selected.id, providerID: selected.providerID }
         })
       }
 
-      async function chooseVariant() {
+      function chooseVariant(variant: string) {
         const current = model()
-        const variants = selectedModel()?.variants
-        if (!current || !variants?.length) return
-        const variant = await ctx.dialogs.select({
-          title: "Choose side chat model variant",
-          options: [{ title: "Default", value: "" }, ...variants.map(item => ({ title: item.id, value: item.id }))],
-          current: current.variant ?? "",
-        })
-        if (variant === undefined || running() || activity()) return
+        if (!current || running() || activity()) return
+        if (variant && !selectedModel()?.variants?.some(item => item.id === variant)) return
         saved.update(thread => { thread.model = { ...current, variant: variant || undefined } })
       }
 
@@ -917,8 +905,10 @@ export default Plugin.define({
             mentions={saved.value?.mentions ?? []}
             uploads={draftUploads()}
             modelLabel={modelLabel()}
+            modelValue={modelKey(model())}
             model={selectedModel()}
             variantLabel={model()?.variant ?? "Default"}
+            loadModelOptions={loadModelOptions}
             commands={composerCommands()}
             disabled={!saved.ready() || syncError() || !!activity()}
             preparing={activity() === "sending" || activity() === "stopping"}
@@ -935,8 +925,8 @@ export default Plugin.define({
             onRemoveMention={key => saved.update(thread => { thread.mentions = thread.mentions?.filter(item => mentionKey(item) !== key) })}
             onUpload={addUploads}
             onRemoveUpload={id => updateUploads(key, files => files.filter(file => file.id !== id))}
-            onModel={() => void chooseModel().catch(error => report("Couldn’t choose a model", error))}
-            onVariant={() => void chooseVariant().catch(error => report("Couldn’t choose a variant", error))}
+            onModel={chooseModel}
+            onVariant={chooseVariant}
             onSend={send}
             onStop={stop}
           />

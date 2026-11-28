@@ -3,6 +3,8 @@ import type { Context, MountedSession } from "@opencode/plugin/gui"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import type { Upload } from "./attachments"
 import { mentionKey, mentionLabel, mentionOptions, type Mention } from "./mentions"
+import { ModelPicker } from "./model-picker"
+import type { modelOptions } from "./models"
 
 type Suggestion = { value: string; label: string; description?: string; group?: string; mention?: Mention }
 type Trigger = { kind: "mention" | "command"; start: number; end: number; query: string }
@@ -15,8 +17,10 @@ type Props = {
   mentions: readonly Mention[]
   uploads: readonly Upload[]
   modelLabel: string
+  modelValue: string
   model: ModelInfo | undefined
   variantLabel: string
+  loadModelOptions: () => Promise<ReturnType<typeof modelOptions> | undefined>
   commands: readonly CommandInfo[]
   disabled: boolean
   preparing: boolean
@@ -31,8 +35,8 @@ type Props = {
   onRemoveMention: (path: string) => void
   onUpload: (files: readonly File[]) => void
   onRemoveUpload: (id: string) => void
-  onModel: () => void
-  onVariant: () => void
+  onModel: (value: string) => void
+  onVariant: (value: string) => void
   onSend: () => void
   onStop: () => void
 }
@@ -354,13 +358,21 @@ export function SideComposer(props: Props) {
                 { label: "Shell", keys: ["!"], disabled: !!props.draft.trim(), onSelect: () => queueMicrotask(() => insertTrigger("!")) },
               ]} />
           </ui.Tooltip>
-          <div class="oc-side-model">
-            <ui.Button type="button" variant="ghost" size="small" disabled={props.preparing || props.running}
-              onClick={props.onModel}>{props.modelLabel}</ui.Button>
-          </div>
-          <Show when={props.model?.variants.length}>
-            <ui.Button type="button" variant="ghost" size="small" disabled={props.preparing || props.running}
-              onClick={props.onVariant}>{props.variantLabel}</ui.Button>
+          <ModelPicker ui={ui} label={props.modelLabel} current={props.modelValue}
+            disabled={props.preparing || props.running} loadOptions={props.loadModelOptions} onSelect={props.onModel} />
+          <Show when={props.model?.variants?.length}>
+            <div class="oc-side-effort" classList={{ "oc-side-effort-default": props.variantLabel === "Default" }}>
+              <ui.Tooltip value="Choose reasoning effort">
+                <ui.Menu trigger="button" label={props.variantLabel} icon="chevron-down" placement="top-start"
+                  disabled={props.preparing || props.running}
+                  items={[{ id: "", label: "Default" }, ...(props.model?.variants ?? []).map(item => ({ id: item.id, label: item.id }))]
+                    .map(item => ({
+                      label: item.label,
+                      icon: props.variantLabel === item.label ? "check" : undefined,
+                      onSelect: () => props.onVariant(item.id),
+                    }))} />
+              </ui.Tooltip>
+            </div>
           </Show>
         </div>
         <Show when={props.running} fallback={

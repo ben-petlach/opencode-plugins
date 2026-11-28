@@ -171,6 +171,7 @@
   align-items: center;
 }
 .oc-side-toolbar {
+  position: relative;
   justify-content: space-between;
   padding: 3px 7px 7px;
 }
@@ -182,10 +183,86 @@
   min-width: 0;
   max-width: 100%;
 }
-.oc-side-model button {
+.oc-side-model-trigger {
   max-width: 100%;
-  white-space: normal;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  min-height: 24px;
+  border-radius: 6px;
+}
+.oc-side-model-trigger:hover:enabled,
+.oc-side-model-trigger[aria-expanded="true"],
+.oc-side-model-options button.active {
+  background: var(--v2-background-bg-layer-02, var(--surface-base-hover, var(--surface-base)));
+  color: var(--v2-text-text-base, var(--text-strong));
+}
+.oc-side-model-trigger:disabled { opacity: .5; }
+.oc-side-model-trigger > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.oc-side-model-trigger > svg,
+.oc-side-model-options button > svg { flex-shrink: 0; }
+.oc-side-model-picker {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 10px;
+  width: min(340px, calc(100% - 20px));
+  max-height: min(340px, 40vh);
+  display: flex;
+  flex-direction: column;
+  z-index: 2;
+  padding: 4px;
+  background: var(--v2-background-bg-layer-01, var(--background-base));
+  border: 1px solid var(--v2-border-border-base, var(--border-base));
+  border-radius: 8px;
+  box-shadow: var(--shadow-sm, 0 3px 12px #0002);
+}
+.oc-side-model-picker input {
+  width: 100%;
+  flex-shrink: 0;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--v2-border-border-base, var(--border-base));
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.oc-side-model-options { overflow: auto; overscroll-behavior: contain; }
+.oc-side-model-options button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 5px;
   text-align: left;
+  overflow-wrap: anywhere;
+}
+.oc-side-model-options small { display: block; }
+.oc-side-model-options small, .oc-side-model-picker p {
+  color: var(--v2-text-text-muted, var(--text-weak));
+}
+.oc-side-model-picker p { padding: 6px 8px; }
+.oc-side-effort { flex-shrink: 0; }
+.oc-side-effort button[data-variant="neutral"][data-icon] {
+  --v2-background-bg-button-neutral: transparent;
+  --v2-elevation-button-neutral: none;
+  gap: 4px;
+  padding-inline: 8px 5px;
+  color: var(--v2-text-text-muted, var(--text-weak));
+  font-weight: 440;
+  text-transform: capitalize;
+}
+.oc-side-effort button > svg { order: 1; }
+@media (hover: hover) {
+  .oc-side-compose:not(:hover) .oc-side-effort-default button:not(:focus-visible, [aria-expanded="true"]) {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 .oc-side-text-button,
 .oc-side-send {
@@ -323,13 +400,11 @@
 .oc-side-compose textarea { resize: none; min-height: 64px; max-height: 200px; padding: 14px 16px 8px; line-height: 1.6; }
 .oc-side-toolbar { padding: 4px 10px 10px; gap: 8px; }
 .oc-side-tools { flex: 1; flex-wrap: nowrap; gap: 2px; }
-.oc-side-model { overflow: hidden; }
-.oc-side-model button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .oc-side-send { width: 28px; height: 28px; border-radius: 8px; }
 .oc-side-chip img { width: 40px; height: 40px; border-radius: 5px; object-fit: cover; }
 @media (hover: none) { .oc-side-message-actions { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .oc-side-message-actions { transition: none; } }
-.oc-side-model button, .oc-side-tools > button {
+.oc-side-model-trigger, .oc-side-tools > button {
   font-weight: 400;
   color: var(--v2-text-text-muted, var(--text-weak));
 }

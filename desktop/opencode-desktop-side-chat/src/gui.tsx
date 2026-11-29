@@ -746,6 +746,7 @@ export default Plugin.define({
           } else {
             await data.session.prompt({ sessionID: id, text: context.text, files, agents: context.agents, skills: context.skills })
           }
+          await client.session.update({ sessionID: id, archived: true }, { signal }).catch(() => undefined)
           const sent = new Set(attached.map(file => file.id))
           updateUploads(key, remaining => remaining.filter(file => !sent.has(file.id)))
           saved.update(current => {

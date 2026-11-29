@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
 import { test } from "node:test"
 import { createRoot } from "solid-js"
 import { createData, type Data } from "@opencode/client/solid"
@@ -10,15 +11,28 @@ const session = (id: string, parent?: string): SessionInfo => ({
   cost: 0, metadata: parent ? { desktopSideChatParent: parent } : {},
 }) as SessionInfo
 
-function check(run: (data: Data, client: OpenCodeClient, views: { sessionID: string; idle: number }[]) => void | Promise<void>) {
+type Archives = { events: EventEmitter; updates: { sessionID: string; archived: boolean }[] }
+
+function check(run: (data: Data, client: OpenCodeClient, views: { sessionID: string; idle: number }[], archives: Archives) => void | Promise<void>) {
   return createRoot(dispose => {
     let read: Data["session"]["get"]
     const views: { sessionID: string; idle: number }[] = []
+    const archives: Archives = { events: new EventEmitter(), updates: [] }
+    const archivedAt = new Map<string, number>()
     const client = { session: {
       list: async () => ({ data: [], cursor: {} }),
       active: async () => Object.fromEntries(data.session.active().map(id => [id, { type: "running" }])),
       form: { list: async () => [] },
-      get: async ({ sessionID }: { sessionID: string }) => JSON.parse(JSON.stringify(read(sessionID))),
+      inbox: { list: async () => [] },
+      get: async ({ sessionID }: { sessionID: string }) => {
+        const info: SessionInfo = JSON.parse(JSON.stringify(read(sessionID)))
+        const archived = archivedAt.get(sessionID)
+        return archived === undefined ? info : { ...info, time: { ...info.time, archived } }
+      },
+      update: async (input: Archives["updates"][number]) => {
+        archives.updates.push(input)
+        if (input.archived) archivedAt.set(input.sessionID, 100)
+      },
       view: async (input: { sessionID: string; idle: number }) => {
         views.push(input)
         const info = read(input.sessionID)
@@ -27,16 +41,23 @@ function check(run: (data: Data, client: OpenCodeClient, views: { sessionID: str
         data.session.remember({ ...info, time: { ...info.time, viewed: Math.max(info.time.viewed ?? 0, input.idle) } })
       },
     }, permission: { list: async () => [] } } as unknown as OpenCodeClient
-    const data = createData({ api: () => client, directory: "/tmp", event: { on: () => () => {}, listen: () => () => {} } })
+    const data = createData({ api: () => client, directory: "/tmp", event: {
+      on: (type, handler) => {
+        archives.events.on(type, handler)
+        return () => { archives.events.off(type, handler) }
+      },
+      listen: () => () => {},
+    } })
     read = data.session.get
-    try { return Promise.resolve(run(data, client, views)).finally(dispose) }
+    try { return Promise.resolve(run(data, client, views, archives)).finally(dispose) }
     catch (error) { dispose(); throw error }
   })
 }
 
-// Desktop's native tab/sidebar indicator groups running sessions by data.session.root().
+// Desktop's native tab/sidebar indicator groups active sessions by data.session.root().
 const working = (data: Data, id: string) => data.session.list().some(info =>
-  data.session.root(info.id) === id && data.session.status(info.id) === "running",
+  (data.session.status(info.id) === "running" || data.session.pending.list(info.id).some(item => item.type !== "synthetic")) &&
+  data.session.root(info.id) === id,
 )
 
 test("archived legacy side chats mark the native parent indicator without changing execution, family or cost", () => check((data, client) => {
@@ -88,7 +109,8 @@ test("server refreshes preserve descendant activity and unloading restores the o
   assert.equal(data.session.root("tool"), "main")
   assert.equal(working(data, "main"), true)
   data.session.remember({ ...stored, title: "Refreshed side chat" })
-  assert.equal(data.session.root("side"), "main")
+  assert.equal(data.session.root("side"), "side")
+  assert.equal(data.session.root("tool"), "main")
   assert.equal(data.session.get("side").title, "Refreshed side chat")
   assert.equal(new Set(data.session.family("main")).size, data.session.family("main").length)
   uninstall()
@@ -107,6 +129,54 @@ test("unrelated sessions, native parents, and invalid links remain unchanged", (
 }))
 
 const unread = (info: SessionInfo) => info.time.idle !== undefined && info.time.idle > (info.time.viewed ?? -1)
+
+test("idle side chats and workers use their own unread root while active work is routed to the parent", () => check(async (data, client, views) => {
+  const side = { ...session("side", "main"), time: { created: 1, updated: 20, idle: 20, archived: 2 } }
+  data.session.remember({ ...session("main"), time: { created: 1, updated: 10, idle: 10 } })
+  data.session.remember(side)
+  data.session.remember({ ...session("worker"), parentID: "side" })
+  const uninstall = installSideChatActivity(data, client, error => { throw error })
+
+  for (const id of ["side", "worker"]) {
+    assert.equal(data.session.root(id), "side")
+    data.session.setStatus(id, "running")
+    assert.equal(data.session.root(id), "main")
+    assert.ok(working(data, "main"))
+    data.session.setStatus(id, "idle")
+
+    const item = { id: `${id}-pending`, sessionID: id, time: { created: 20 }, delivery: "queue" as const }
+    client.session.inbox.list = async () => [{ ...item, type: "synthetic", payload: { text: "Worker report" } }]
+    await data.session.pending.sync(id)
+    assert.equal(data.session.root(id), "side")
+    assert.equal(working(data, "main"), false)
+
+    client.session.inbox.list = async () => [{ ...item, type: "compaction", payload: {} }]
+    data.session.pending.invalidate(id)
+    await data.session.pending.sync(id)
+    assert.equal(data.session.root(id), "main")
+    assert.ok(working(data, "main"))
+
+    client.session.inbox.list = async () => []
+    data.session.pending.invalidate(id)
+    await data.session.pending.sync(id)
+    assert.equal(data.session.root(id), "side")
+  }
+
+  const manuallyUnread = new Set([data.session.root("main")])
+  assert.equal(manuallyUnread.has(data.session.root("side")), false)
+  assert.equal(manuallyUnread.has(data.session.root("worker")), false)
+  await client.session.view({ sessionID: data.session.root("worker"), idle: 20 })
+  assert.deepEqual(views, [{ sessionID: "side", idle: 20 }])
+  assert.ok(unread(data.session.get("main")))
+
+  data.session.remember({ ...side, time: { ...side.time, idle: 40, viewed: 20 } })
+  assert.equal(data.session.get("main").time.updated, 40)
+  assert.ok(unread(data.session.get("main")))
+  await client.session.view({ sessionID: "main", idle: 40 })
+  assert.deepEqual(views.slice(1), [{ sessionID: "main", idle: 10 }, { sessionID: "side", idle: 40 }])
+  assert.equal(unread(data.session.get("main")), false)
+  uninstall()
+}))
 
 test("a background completion updates native unread, activity time and result without changing the main execution", () => check((data, client) => {
   const main = { ...session("main"), time: { created: 1, updated: 10, busy: 2, idle: 10, viewed: 10 } }
@@ -175,18 +245,23 @@ test("an older unread side result is not hidden by a newer read result and failu
 test("archived side history hydrates across pages and desktop index readers receive the same summaries", () => check(async (data, client) => {
   const main = { ...session("main"), time: { created: 1, updated: 10, idle: 10, viewed: 10 } }
   const side = { ...session("side", "main"), time: { created: 1, updated: 11, idle: 40, viewed: 40, archived: 2 } }
-  const calls: unknown[] = []
+  const calls: Parameters<OpenCodeClient["session"]["list"]>[0][] = []
   client.session.list = async input => {
     calls.push(input)
-    if (input?.parentID) return { data: [], cursor: {} }
-    return input?.cursor ? { data: [side], cursor: {} } : { data: [main], cursor: { next: "page2" } }
+    if (input?.parentID !== null) return { data: [], cursor: {} }
+    if (!input.archived) return { data: [main], cursor: {} }
+    return input.cursor ? { data: [side], cursor: {} } : { data: [session("older")], cursor: { next: "page2" } }
   }
   const desktop = data.session as typeof data.session & { known: typeof data.session.list; apply: (infos: readonly SessionInfo[]) => SessionInfo[] }
   desktop.known = desktop.list
   desktop.apply = infos => [...infos]
   const uninstall = installSideChatActivity(data, client, error => { throw error })
   await new Promise(resolve => setImmediate(resolve))
-  assert.equal(calls.filter((input: any) => !input.parentID).length, 2)
+  assert.deepEqual(calls.filter(input => input?.parentID === null), [
+    { archived: true, parentID: null, limit: 200, order: "desc" },
+    { archived: true, parentID: null, limit: 200, cursor: "page2" },
+    { archived: false, parentID: null, limit: 200, order: "desc" },
+  ])
   assert.equal(data.session.get("main").time.updated, 40)
   assert.equal(unread(data.session.get("main")), false)
   assert.equal(desktop.known().find(info => info.id === "main")?.time.updated, 40)
@@ -204,8 +279,8 @@ test("reload hydrates inherited-metadata workers and reconciles stale interrupte
   data.session.setStatus("side", "running")
   data.session.setStatus("worker", "running")
   client.session.active = async () => ({})
-  client.session.list = async input => ({ data: !input?.parentID ? [side]
-    : input.parentID === "side" && !input.archived ? [child] : [], cursor: {} })
+  client.session.list = async input => ({ data: input?.parentID === null && input.archived ? [side]
+    : input?.parentID === "side" && !input.archived ? [child] : [], cursor: {} })
   const uninstall = installSideChatActivity(data, client, error => { throw error })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(working(data, "main"), false)
@@ -214,5 +289,48 @@ test("reload hydrates inherited-metadata workers and reconciles stale interrupte
   assert.equal(data.session.get("main").outcome, "interrupted")
   assert.equal(data.session.status("side"), "idle")
   assert.equal(data.session.status("worker"), "idle")
+  uninstall()
+}))
+
+test("unarchive events re-archive side chats once, ignore other sessions, and unsubscribe on unload", () => check(async (data, client, _views, { events, updates }) => {
+  const side = { ...session("side", "main"), time: { created: 1, updated: 20 } }
+  for (const info of [session("main"), side, { ...session("worker", "main"), parentID: "side" }, session("self", "self")])
+    data.session.remember(info)
+  const unarchive = (sessionID: string) => events.emit("session.unarchived", { data: { sessionID } })
+  const uninstall = installSideChatActivity(data, client, error => { throw error })
+  for (const id of ["side", "side", "main", "worker", "self", "unknown"]) unarchive(id)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(updates, [{ sessionID: "side", archived: true }])
+  assert.equal(data.session.get("side").time.archived, 100)
+
+  uninstall()
+  assert.equal(events.listenerCount("session.unarchived"), 0)
+  unarchive("side")
+  assert.equal(updates.length, 1)
+}))
+
+test("startup re-archives existing visible side chats and refreshes their parent summaries", () => check(async (data, client, _views, { updates }) => {
+  const main = { ...session("main"), time: { created: 1, updated: 10, idle: 10, viewed: 10 } }
+  const side = { ...session("side", "main"), time: { created: 1, updated: 30, idle: 30 } }
+  const archived = { ...session("archived", "main"), time: { created: 1, updated: 20, archived: 2 } }
+  const reads: string[] = []
+  const get = client.session.get
+  client.session.get = async (input, options) => {
+    reads.push(input.sessionID)
+    return get(input, options)
+  }
+  client.session.list = async input => {
+    if (input?.parentID !== null) return { data: [], cursor: {} }
+    if (input.archived) return { data: [archived], cursor: {} }
+    return input.cursor ? { data: [side], cursor: {} } : { data: [main], cursor: { next: "visible-page2" } }
+  }
+  const uninstall = installSideChatActivity(data, client, error => { throw error })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(updates, [{ sessionID: "side", archived: true }])
+  assert.deepEqual(reads, ["side", "main"])
+  assert.equal(data.session.get("side").time.archived, 100)
+  assert.equal(data.session.get("archived").time.archived, 2)
+  assert.equal(data.session.get("main").time.updated, 30)
+  assert.ok(unread(data.session.get("main")))
   uninstall()
 }))

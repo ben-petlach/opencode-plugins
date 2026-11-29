@@ -8,20 +8,30 @@ type DesktopSessions = Data["session"] & {
   apply?: (infos: readonly SessionInfo[], options?: { reloads: true }) => SessionInfo[]
 }
 
-// shortcut: Desktop 2.3.2 has no activity hook; adapt its native root, session-summary and viewed APIs.
+function isSideChatRoot(info: SessionInfo | undefined): info is SessionInfo {
+  const parentID = info?.metadata?.desktopSideChatParent
+  return !!info && !info.parentID && typeof parentID === "string" && parentID !== "" && parentID !== info.id
+}
+
+// Desktop has no activity hook; adapt its native root, session-summary and viewed APIs.
 export function installSideChatActivity(data: Data, client: OpenCodeClient, report: (error: unknown) => void) {
   const session = data.session as DesktopSessions
   const original = { root: session.root, get: session.get, list: session.list, known: session.known, apply: session.apply, view: client.session.view }
   const controller = new AbortController()
-  const root = (sessionID: string) => {
+  const parentRoot = (sessionID: string) => {
     const id = original.root(sessionID)
     const parentID = original.get(id)?.metadata?.desktopSideChatParent
     return typeof parentID === "string" && parentID && parentID !== id ? original.root(parentID) : id
   }
+  const isActive = (sessionID: string) =>
+    data.session.status(sessionID) === "running" ||
+    (data.session.pending.list(sessionID)?.some(item => item.type !== "synthetic") ?? false)
+  // Native Working uses the parent root, while idle unread state uses the side chat's own root.
+  const root = (sessionID: string) => isActive(sessionID) ? parentRoot(sessionID) : original.root(sessionID)
   const groups = createMemo(() => {
     const result = new Map<string, SessionInfo[]>()
     for (const info of original.list()) {
-      const parent = root(info.id)
+      const parent = parentRoot(info.id)
       if (parent === original.root(info.id)) continue
       const list = result.get(parent) ?? []
       list.push(info)
@@ -70,18 +80,45 @@ export function installSideChatActivity(data: Data, client: OpenCodeClient, repo
   if (apply) session.apply = apply
   client.session.view = view
 
-  // Archived side sessions must be known after a reload even when their panels have never opened.
-  void (async () => {
-    const infos: SessionInfo[] = []
-    let cursor: string | undefined
-    do {
-      const page = await client.session.list({ archived: true, limit: 200, ...(cursor ? { cursor } : { order: "desc" }) }, { signal: controller.signal })
+  const archiving = new Set<string>()
+  async function archiveSideChat(sessionID: string) {
+    if (controller.signal.aborted || archiving.has(sessionID)) return
+    archiving.add(sessionID)
+    try {
+      await client.session.update({ sessionID, archived: true }, { signal: controller.signal })
       if (controller.signal.aborted) return
-      infos.push(...page.data)
-      cursor = page.cursor.next ?? undefined
-    } while (cursor)
-    const sides = infos.filter(info => !info.parentID && typeof info.metadata?.desktopSideChatParent === "string" && info.metadata.desktopSideChatParent !== info.id)
+      data.session.invalidate(sessionID)
+      await data.session.sync(sessionID, { children: false })
+    } catch (error) {
+      if (!controller.signal.aborted) report(error)
+    } finally {
+      archiving.delete(sessionID)
+    }
+  }
+  const offUnarchived = data.on("session.unarchived", event => {
+    const info = original.get(event.data.sessionID)
+    if (isSideChatRoot(info)) void archiveSideChat(info.id)
+  })
+
+  // Remember side history after a reload and hide sessions that were automatically unarchived.
+  void (async () => {
+    const infos = new Map<string, SessionInfo>()
+    for (const archived of [true, false]) {
+      let cursor: string | undefined
+      do {
+        const page = await client.session.list({ archived, parentID: null, limit: 200, ...(cursor ? { cursor } : { order: "desc" }) }, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        for (const info of page.data) infos.set(info.id, info)
+        cursor = page.cursor.next ?? undefined
+      } while (cursor)
+    }
+    const sides = [...infos.values()].filter(isSideChatRoot)
     sides.forEach(data.session.remember)
+    for (const side of sides) {
+      if (controller.signal.aborted) return
+      if (side.time.archived === undefined) await archiveSideChat(side.id)
+    }
+    if (controller.signal.aborted) return
     const family = new Set<string>()
     for (const side of sides) {
       for (const id of await loadWorkers(data, client, side.id, controller.signal)) family.add(id)
@@ -89,7 +126,7 @@ export function installSideChatActivity(data: Data, client: OpenCodeClient, repo
     if (family.size) await syncActive(data, client, [...family], controller.signal)
     for (const id of new Set(sides.map(info => info.metadata!.desktopSideChatParent as string))) {
       if (controller.signal.aborted) return
-      const info = infos.find(info => info.id === id)
+      const info = infos.get(id)
       if (!original.get(id) && info) data.session.remember(info)
       // Re-read the parent so native computations mounted before plugin activation adopt the summary lookup.
       data.session.invalidate(id)
@@ -99,6 +136,7 @@ export function installSideChatActivity(data: Data, client: OpenCodeClient, repo
 
   return () => {
     controller.abort()
+    offUnarchived()
     if (session.root === root) session.root = original.root
     if (session.get === get) session.get = original.get
     if (session.list === list) session.list = original.list

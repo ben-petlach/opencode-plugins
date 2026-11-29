@@ -5,6 +5,8 @@ import type { Upload } from "./attachments"
 import { findTrigger, mentionKey, mentionLabel, mentionOptions, mentionSearchWord, type Mention, type MentionTrigger } from "./mentions"
 import { ModelPicker } from "./model-picker"
 import type { modelOptions } from "./models"
+import { quoteSnippet, type DraftQuote } from "./selection-text"
+import { QuoteEditor } from "./side-selection-quote"
 
 type Suggestion = { value: string; label: string; description?: string; group?: string; mention?: Mention }
 
@@ -14,6 +16,8 @@ type Props = {
   editorID: string
   draft: string
   mentions: readonly Mention[]
+  quotes: readonly DraftQuote[]
+  editingQuoteID?: string
   uploads: readonly Upload[]
   modelLabel: string
   modelValue: string
@@ -32,6 +36,9 @@ type Props = {
   onDraft: (text: string) => void
   onMention: (mention: Mention) => void
   onRemoveMention: (path: string) => void
+  onEditQuote: (id?: string) => void
+  onUpdateQuote: (id: string, comment: string) => void
+  onRemoveQuote: (id: string) => void
   onUpload: (files: readonly File[]) => void
   onRemoveUpload: (id: string) => void
   onModel: (value: string) => void
@@ -271,7 +278,8 @@ export function SideComposer(props: Props) {
   }
 
   const listID = () => `${props.editorID}-suggestions`
-  const canSend = () => !!(props.draft.trim() || props.mentions.length || props.uploads.length)
+  const canSend = () => !!(props.draft.trim() || props.mentions.length || props.quotes.length || props.uploads.length)
+  const editingQuote = createMemo(() => props.quotes.find(quote => quote.id === props.editingQuoteID))
 
   function Attachment(item: { upload: Upload }) {
     const url = item.upload.file.type.startsWith("image/") ? URL.createObjectURL(item.upload.file) : undefined
@@ -333,8 +341,31 @@ export function SideComposer(props: Props) {
         </div>
       </Show>
 
-      <Show when={props.mentions.length || props.uploads.length}>
+      <Show when={editingQuote()?.id} keyed>{id => (
+        <QuoteEditor ui={ui} text={editingQuote()?.text ?? ""} comment={editingQuote()?.comment}
+          onSave={comment => props.onUpdateQuote(id, comment)}
+          onClose={() => props.onEditQuote()}
+          onRemove={() => props.onRemoveQuote(id)} />
+      )}</Show>
+
+      <Show when={props.quotes.length || props.mentions.length || props.uploads.length}>
         <div class="oc-side-chips" aria-label="Draft attachments">
+          <For each={props.quotes}>{quote => (
+            <div class="oc-side-quote-chip">
+              <button type="button" class="oc-side-quote-chip-edit"
+                title={quote.comment ? `“${quote.text}” — ${quote.comment}` : quote.text}
+                aria-label={`Edit quote: ${quoteSnippet(quote.comment || quote.text, 56)}`}
+                aria-haspopup="dialog" aria-expanded={props.editingQuoteID === quote.id}
+                onClick={() => props.onEditQuote(quote.id)}>
+                <ui.Icon name="outline-quote" size="small" />
+                <span>{quoteSnippet(quote.comment || quote.text, 56)}</span>
+              </button>
+              <button type="button" class="oc-side-quote-chip-remove" aria-label="Remove quote"
+                onClick={() => props.onRemoveQuote(quote.id)}>
+                <ui.Icon name="close" size="small" />
+              </button>
+            </div>
+          )}</For>
           <For each={props.mentions}>{mention => (
             <button type="button" class="oc-side-chip" title={typeof mention === "string" ? mention : mention.value} aria-label={`Remove mention ${mentionLabel(mention)}`} disabled={props.preparing}
               onClick={() => props.onRemoveMention(mentionKey(mention))}>

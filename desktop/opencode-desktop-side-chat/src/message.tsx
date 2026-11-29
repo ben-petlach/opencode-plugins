@@ -12,9 +12,11 @@ export function SideMessage(props: {
   modelName: (provider: string, id: string) => string
   sessionTitle?: (id: string) => string | undefined
   openSession?: (id: string) => void
-  quote: (text: string) => void
+  quote: (text: string, rect: DOMRect) => void
 }) {
   let article: HTMLElement | undefined
+  let menu: HTMLDivElement | undefined
+  let menuSelection = ""
   const ui = props.ctx.ui
   const [copied, setCopied] = createSignal(false)
   const mentions = createMemo(() => props.line.role === "user" ? sessionMentions(props.line.text) : [])
@@ -58,11 +60,20 @@ export function SideMessage(props: {
       <Show when={!value}><dt>Metrics</dt><dd>Unavailable for legacy messages</dd></Show>
     </dl></ui.Dialog>)
   }
-  function quote() {
+  function selectedText() {
     const selection = window.getSelection()
-    const text = selection?.anchorNode && selection.focusNode && article?.contains(selection.anchorNode) && article.contains(selection.focusNode)
+    return selection?.anchorNode && selection.focusNode && article?.contains(selection.anchorNode) && article.contains(selection.focusNode)
       ? selection.toString() : ""
-    props.quote(text.trim() ? text : props.line.text)
+  }
+  function rememberSelection(event: Event) {
+    if (event.target instanceof Element && !event.target.closest('[role="menu"]')) menuSelection = selectedText()
+  }
+  function quote() {
+    const text = selectedText()
+    const selected = text.trim() ? text : menuSelection
+    menuSelection = ""
+    window.getSelection()?.removeAllRanges()
+    if (menu) props.quote(selected.trim() ? selected : props.line.text, menu.getBoundingClientRect())
   }
   return <article ref={article} class={`oc-side-message oc-side-message-${props.line.role}`} aria-label={props.line.role === "user" ? "Your message" : "Assistant response"}>
     <Show when={userFiles().some(file => file.mime.startsWith("image/"))}>
@@ -108,12 +119,15 @@ export function SideMessage(props: {
       </ui.Tooltip>
       <span class="oc-side-meta">{label()}<Show when={elapsed() !== undefined}> · {Math.round(elapsed()! / 1000)}s</Show>
         <Show when={speed() !== undefined}> · {speed()!.toFixed(1)} tok/s</Show></span>
-      <ui.Menu label="More actions" placement="top-end" items={[
-        { label: props.line.role === "user" ? "Copy message" : "Copy response", icon: "copy", disabled: !props.line.text, onSelect: () => void copy() },
-        { label: "Quote in side chat", icon: "outline-quote", disabled: !props.line.text, onSelect: quote },
-        { type: "separator" },
-        { label: "Message details", icon: "info", onSelect: details },
-      ]} />
+      <div ref={menu} on:pointerdown={{ handleEvent: rememberSelection, capture: true }}
+        on:keydown={{ handleEvent: rememberSelection, capture: true }}>
+        <ui.Menu label="More actions" placement="top-end" items={[
+          { label: props.line.role === "user" ? "Copy message" : "Copy response", icon: "copy", disabled: !props.line.text, onSelect: () => void copy() },
+          { label: "Quote in side chat", icon: "outline-quote", disabled: !props.line.text, onSelect: quote },
+          { type: "separator" },
+          { label: "Message details", icon: "info", onSelect: details },
+        ]} />
+      </div>
     </footer>
   </article>
 }

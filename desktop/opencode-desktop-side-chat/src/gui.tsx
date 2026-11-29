@@ -18,8 +18,8 @@ import { readMainContext } from "./main-context"
 import styles from "./panel.css?inline"
 import { modelOptions, parseModelPreferences } from "./models"
 import { installSelectionAction } from "./selection-action"
-import { appendQuote, MAX_QUOTE_LENGTH, quoteDraft } from "./selection-text"
-import { SideSelectionQuote } from "./side-selection-quote"
+import { composePromptWithQuotes, createDraftQuote, MAX_QUOTE_LENGTH, type DraftQuote } from "./selection-text"
+import { SideSelectionQuote, type QuoteSelection } from "./side-selection-quote"
 import { filterPrediction, FollowupsContract, hasAssistantReply, latestTurn, shouldAutoSuggest, withLegacyMessages, type FollowupsService } from "./followups"
 import { installSideChatActivity } from "./activity"
 import { ContextMention, mentionKey, mentionPayload, sessionMentions } from "./mentions"
@@ -37,6 +37,9 @@ const Thread = Schema.Struct({
   turns: Schema.Array(LegacyTurn),
   draft: Schema.String,
   mentions: Schema.optional(Schema.Array(Schema.Union([Schema.String, ContextMention]))),
+  quotes: Schema.optional(Schema.Array(Schema.Struct({
+    id: Schema.String, text: Schema.String, comment: Schema.optional(Schema.String),
+  }))),
   sessionID: Schema.optional(Schema.String),
   dismissedTurnID: Schema.optional(Schema.NullOr(Schema.String)),
   tabViewedIdle: Schema.optional(Schema.Number),
@@ -178,7 +181,7 @@ export default Plugin.define({
       const id = chatID ?? catalog.value?.active ?? "main"
       ctx.layout.open(panelKey(id), session, { tab: "select" })
     }
-    function newChat(session: MountedSession, draft = "") {
+    function newChat(session: MountedSession, quote?: DraftQuote) {
       const catalog = catalogStore(session)
       if (!catalog.ready()) {
         report("Side chats are loading", "Try the selection action again in a moment.")
@@ -189,7 +192,7 @@ export default Plugin.define({
         current.items.push({ id, title: `Side chat ${current.items.length + 1}` })
         current.active = id
       })
-      if (draft) threadStore(session, id).update(current => { current.draft = draft })
+      if (quote) threadStore(session, id).update(current => { current.quotes = [quote] })
       openChat(session, id)
       return id
     }
@@ -411,8 +414,16 @@ export default Plugin.define({
         const id = sideID()
         return id ? `${server.id}\n${id}` : undefined
       })
-      const panelVisible = createMemo(() => visible() && ctx.sessions.current()?.visit === session.visit &&
+      const panelActive = createMemo(() => ctx.sessions.current()?.visit === session.visit &&
         ctx.layout.state(panelKey(chatID), session) === "visible")
+      const panelVisible = createMemo(() => visible() && panelActive())
+      const quoteScope = createMemo(() => panelActive() ? sideID() ?? chatID : undefined)
+      const [pendingQuote, setPendingQuote] = createSignal<QuoteSelection>()
+      const [editingQuoteID, setEditingQuoteID] = createSignal<string>()
+      createEffect(on(quoteScope, () => {
+        setPendingQuote(undefined)
+        setEditingQuoteID(undefined)
+      }, { defer: true }))
       const viewedIdle = createMemo(() => panelVisible() && saved.ready() && !working() ? side()?.time.idle : undefined)
       createEffect(() => {
         const idle = viewedIdle()
@@ -492,16 +503,41 @@ export default Plugin.define({
         followups()?.cancel(scope)
       }
 
-      function quoteIntoDraft(text: string) {
+      function openMessageQuote(text: string, rect: DOMRect) {
         if (text.length > MAX_QUOTE_LENGTH) {
           report("Selection too long", "Select up to 20,000 characters.")
           return
         }
+        if (scroller && text.trim()) setPendingQuote({ text, rect, container: scroller })
+      }
+
+      function preserveQuoteScroll() {
+        // Chip layout changes resize the transcript. Follow only if it is already at the bottom.
+        if (scroller && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 1) followOutput = false
+      }
+
+      function addQuote(text: string, comment: string) {
+        const quote = createDraftQuote(text, comment)
+        if (!quote) return
+        preserveQuoteScroll()
         saved.update(thread => {
-          const next = appendQuote(thread.draft, text)
-          if (next !== undefined) thread.draft = next
+          thread.quotes = [...(thread.quotes ?? []), quote]
         })
         focusDraftEnd()
+      }
+
+      function updateQuote(id: string, comment: string) {
+        preserveQuoteScroll()
+        saved.update(thread => {
+          const quote = thread.quotes?.find(item => item.id === id)
+          if (quote) quote.comment = comment.trim() || undefined
+        })
+      }
+
+      function removeQuote(id: string) {
+        preserveQuoteScroll()
+        saved.update(thread => { thread.quotes = thread.quotes?.filter(item => item.id !== id) })
+        if (editingQuoteID() === id) setEditingQuoteID(undefined)
       }
 
       createEffect(() => {
@@ -705,7 +741,7 @@ export default Plugin.define({
             return
           }
         }
-        if (running() || syncError() || !(text || thread.mentions?.length || attached.length)) return
+        if (running() || syncError() || !(text || thread.mentions?.length || thread.quotes?.length || attached.length)) return
 
         const slash = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text)
         if (slash && reservedCommands.has(slash[1].toLowerCase())) {
@@ -716,7 +752,7 @@ export default Plugin.define({
           report("Command unavailable in side chat", `/${slash[1]} is not a session command here.`)
           return
         }
-        if (text.startsWith("!") && (!text.slice(1).trim() || attached.length || thread.mentions?.length)) {
+        if (text.startsWith("!") && (!text.slice(1).trim() || attached.length || thread.mentions?.length || thread.quotes?.length)) {
           report("Shell command unavailable", "Enter a command without attachments.")
           return
         }
@@ -726,7 +762,9 @@ export default Plugin.define({
         void perform(key, "sending", async () => {
           scrollToLatest()
           const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(120_000)])
-          const context = mentionPayload(slash ? slash[2] ?? "" : text, thread.mentions ?? [])
+          const body = composePromptWithQuotes(slash ? slash[2] ?? "" : text, thread.quotes ?? [])
+          const sentQuotes = new Set((thread.quotes ?? []).map(item => item.id))
+          const context = mentionPayload(body, thread.mentions ?? [])
           const files = await prepareFiles(session, context.files, attached, modalities, signal)
           const fallback = selected ? undefined : (await client.model.default({ location: location() }, { signal })).data
           const effectiveModel = selected ?? (fallback && { providerID: fallback.providerID, id: fallback.id })
@@ -753,6 +791,7 @@ export default Plugin.define({
             if (current.draft === thread.draft) current.draft = ""
             const sentMentions = new Set((thread.mentions ?? []).map(mentionKey))
             current.mentions = current.mentions?.filter(item => !sentMentions.has(mentionKey(item)))
+            current.quotes = current.quotes?.filter(item => !sentQuotes.has(item.id))
             current.tabViewedIdle = markSeenIdle(current.tabViewedIdle, previousIdle)
           })
           setLastSubmitted(Date.now())
@@ -873,7 +912,7 @@ export default Plugin.define({
                       modelName={(provider, modelID) => models().find(model => model.providerID === provider && model.id === modelID)?.name ?? modelID}
                       sessionTitle={id => data.session.get(id)?.title}
                       openSession={id => ctx.tabs.open({ server: server.id, id }, { focus: true })}
-                      quote={quoteIntoDraft} />
+                      quote={openMessageQuote} />
                   }</Show>
                 </>}</For>
                 <Show when={activity() === "sending" || activity() === "stopping" || running()}>
@@ -883,7 +922,10 @@ export default Plugin.define({
               </Show>
             </div>
           </div>
-          <SideSelectionQuote ctx={ctx} container={() => scroller} onQuote={quoteIntoDraft} />
+          <Show when={quoteScope()} keyed>
+            {_scope => <SideSelectionQuote ctx={ctx} container={() => scroller}
+              quote={pendingQuote()} onOpenQuote={setPendingQuote} onQuote={addQuote} />}
+          </Show>
           <For each={permissions()}>{request => (
             <div class="oc-side-request">
               <p>Allow <b>{request.action}</b>?</p>
@@ -917,6 +959,8 @@ export default Plugin.define({
             editorID={editorID(session, chatID)}
             draft={draft()}
             mentions={saved.value?.mentions ?? []}
+            quotes={saved.value?.quotes ?? []}
+            editingQuoteID={editingQuoteID()}
             uploads={draftUploads()}
             modelLabel={modelLabel()}
             modelValue={modelKey(model())}
@@ -937,6 +981,9 @@ export default Plugin.define({
               if (!thread.mentions?.some(item => mentionKey(item) === mentionKey(mention))) thread.mentions = [...(thread.mentions ?? []), mention]
             })}
             onRemoveMention={key => saved.update(thread => { thread.mentions = thread.mentions?.filter(item => mentionKey(item) !== key) })}
+            onEditQuote={id => setEditingQuoteID(id)}
+            onUpdateQuote={updateQuote}
+            onRemoveQuote={removeQuote}
             onUpload={addUploads}
             onRemoveUpload={id => updateUploads(key, files => files.filter(file => file.id !== id))}
             onModel={chooseModel}
@@ -948,9 +995,9 @@ export default Plugin.define({
       )
     }
 
-    installSelectionAction(ctx, canOpen, (session, text) => {
-      const draft = quoteDraft(text)
-      return draft ? !!newChat(session, draft) : false
+    installSelectionAction(ctx, canOpen, (session, text, comment) => {
+      const quote = createDraftQuote(text, comment)
+      return !!quote && !!newChat(session, quote)
     })
     ctx.add(Style, styles)
     ctx.add(Slot, { at: "session.header", render: input => {

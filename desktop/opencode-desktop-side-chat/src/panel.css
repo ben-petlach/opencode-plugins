@@ -141,6 +141,9 @@
 .oc-side-followup-menu { flex-shrink: 0; }
 .oc-side-quote-toolbar {
   position: fixed;
+  display: flex;
+  align-items: center;
+  gap: 2px;
   z-index: 40;
   background: var(--v2-background-bg-layer-01, var(--surface-raised-base, var(--background-base)));
   border: 1px solid var(--v2-border-border-base, var(--border-base));
@@ -148,7 +151,62 @@
   box-shadow: var(--shadow-sm, 0 4px 12px #0002);
   padding: 2px;
 }
-.oc-side-compose textarea {
+.oc-side-quote-editor {
+  position: fixed;
+  z-index: 41;
+  box-sizing: border-box;
+  width: min(320px, calc(100vw - 24px));
+  padding: 8px;
+  overflow: auto;
+  background: var(--v2-background-bg-layer-01, var(--surface-raised-base, var(--background-base)));
+  border: 1px solid var(--v2-border-border-base, var(--border-base));
+  border-radius: 10px;
+  box-shadow: var(--shadow-sm, 0 4px 12px #0002);
+}
+.oc-side-quote-editor-composer {
+  position: absolute;
+  bottom: calc(100% + 5px);
+  left: 0;
+  max-width: 100%;
+}
+.oc-side-quote-preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--v2-border-border-base, var(--border-base));
+  color: var(--v2-text-text-muted, var(--text-weak));
+  font-size: 12px;
+}
+.oc-side-quote-editor textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 54px;
+  max-height: 140px;
+  margin: 8px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--v2-border-border-base, var(--border-base));
+  border-radius: 6px;
+  resize: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+.oc-side-quote-editor textarea:focus {
+  outline: 1px solid var(--border-interactive-base, var(--text-weak));
+}
+.oc-side-quote-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.oc-side-compose > textarea {
   display: block;
   width: 100%;
   min-height: 46px;
@@ -161,7 +219,7 @@
   color: inherit;
   font: inherit;
 }
-.oc-side-compose textarea::placeholder {
+.oc-side-compose > textarea::placeholder {
   color: var(--text-weak);
 }
 .oc-side-toolbar,
@@ -300,6 +358,10 @@
 .oc-side-compose > .oc-side-chips {
   padding: 8px 10px 0;
 }
+.oc-side-compose > .oc-side-chips:has(.oc-side-quote-chip) {
+  max-height: min(128px, 25vh);
+  overflow: auto;
+}
 .oc-side-chip {
   display: inline-flex;
   align-items: center;
@@ -319,6 +381,37 @@
 }
 .oc-side-chip > svg,
 .oc-side-suggestion-label > svg { flex-shrink: 0; }
+.oc-side-quote-chip {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border-weak-base, var(--border-base));
+  border-radius: 5px;
+  color: var(--text-weak);
+  font-size: 11px;
+}
+.oc-side-quote-chip > button {
+  display: flex;
+  align-items: center;
+  padding: 2px 5px;
+  border-radius: 4px;
+}
+.oc-side-quote-chip > button:hover,
+.oc-side-quote-chip-edit[aria-expanded="true"] {
+  background: var(--surface-base-hover, var(--surface-base));
+  color: var(--text-strong);
+}
+.oc-side-quote-chip-edit {
+  min-width: 0;
+  gap: 5px;
+}
+.oc-side-quote-chip-edit > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.oc-side-quote-chip-edit > svg,
+.oc-side-quote-chip-remove { flex-shrink: 0; }
 .oc-side-suggestions {
   position: absolute;
   bottom: calc(100% + 5px);
@@ -417,7 +510,7 @@
   border-color: var(--v2-border-border-base, var(--border-base));
   box-shadow: var(--shadow-sm, 0 2px 6px #0001);
 }
-.oc-side-compose textarea { resize: none; min-height: 64px; max-height: 200px; padding: 14px 16px 8px; line-height: 1.6; }
+.oc-side-compose > textarea { resize: none; min-height: 64px; max-height: 200px; padding: 14px 16px 8px; line-height: 1.6; }
 .oc-side-toolbar { padding: 4px 10px 10px; gap: 8px; }
 .oc-side-tools { flex: 1; flex-wrap: nowrap; gap: 2px; }
 .oc-side-send { width: 28px; height: 28px; border-radius: 8px; }

@@ -13,7 +13,7 @@ To rebuild from source with Node.js 22, run `npm ci --legacy-peer-deps --ignore-
 ## v0.2.16
 
 - With the compatible OpenCode Desktop Follow-ups plugin enabled, Side Chat suggests next prompts. Use `/suggest-next` to regenerate or the accept shortcut to insert a suggestion into an empty draft without sending it.
-- Select text in a side transcript and choose **Quote** to append it to that side chat’s draft.
+- Select text in a side transcript and choose **Quote**. Add an optional comment, then attach the quote to that side chat’s draft.
 - Each side tab shows a spinner while it or a worker is running, then an unread dot if its response finished out of view. Opening the main chat does not clear that dot.
 - Side chats use concise titles from their first request, preferring OpenCode’s native title and falling back to a generated title when needed.
 
@@ -52,7 +52,7 @@ QA: tested three tabs in an isolated OpenCode Desktop instance. Verified differe
 
 ## v0.2.7: Ask in Side Chat
 
-Select text in the main conversation and choose **Ask in Side Chat** beside the native **Quote** button. It opens a new side-chat tab with the selected text as an editable blockquote, focuses the composer, and sends nothing. Existing drafts and the native Quote action remain unchanged.
+Select text in the main conversation and choose **Ask in Side Chat** beside the native **Quote** button. The quote box lets you add an optional comment. Choose **Add to Side Chat** to open a new side-chat tab with the quote attached to its draft and the composer focused. Nothing is sent until you submit the side-chat draft.
 
 Shortcut fallback: **Cmd+Option+S** on macOS, **Ctrl+Alt+S** elsewhere. Change it under OpenCode Settings > Shortcuts > Ask in Side Chat. Select main-chat text first; selections in editors or other side chats do not trigger it. Selections above OpenCode’s 20,000-character quote limit are rejected rather than truncated.
 

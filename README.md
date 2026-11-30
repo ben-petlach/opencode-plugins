@@ -8,6 +8,7 @@ The `desktop/` folder contains MIT-licensed plugins built for OpenCode Desktop 2
 | [Side Chat](desktop/opencode-desktop-side-chat/) | 0.2.16 | Opens auto-named independent chat tabs with working/unread indicators, select-to-quote, follow-up prompt suggestions, live main-chat and sub-agent inspection, and explicit sharing back to the main composer. |
 | [Dock badge](desktop/opencode-dock-badge/) | 1.0.1 | Shows a macOS Dock count for unread chats and chats needing attention in Inbox and tab layouts. |
 | [Chat Mentions](desktop/opencode-chat-mentions/) | 0.1.0 | Gives the assistant reference context from chats explicitly `@`-mentioned in the composer, with a read-only search and paging tool. |
+| [Subagent Control](desktop/opencode-subagent-control/) | 0.1.0 | Lets orchestrators inspect live worker activity and interrupt their own subagent trees. |
 
 ## Install
 
@@ -23,9 +24,10 @@ Example configuration:
     "/absolute/path/to/opencode-plugins/desktop/opencode-desktop-followups",
     "/absolute/path/to/opencode-plugins/desktop/opencode-desktop-side-chat",
     "/absolute/path/to/opencode-plugins/desktop/opencode-dock-badge",
-    "/absolute/path/to/opencode-plugins/desktop/opencode-chat-mentions"
+    "/absolute/path/to/opencode-plugins/desktop/opencode-chat-mentions",
+    "/absolute/path/to/opencode-plugins/desktop/opencode-subagent-control"
   ]
 }
 ```
 
-Update by pulling the latest changes in your clone, then restart OpenCode Desktop. See each plugin's README for build instructions, compatibility details, and attribution. Plugins with a desktop UI use OpenCode's experimental GUI SDK; Chat Mentions is server-only.
+Update by pulling the latest changes in your clone, then restart OpenCode Desktop. See each plugin's README for build instructions, compatibility details, and attribution. Plugins with a desktop UI use OpenCode's experimental GUI SDK; Chat Mentions and Subagent Control are server-only.

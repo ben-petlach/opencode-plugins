@@ -16,7 +16,7 @@ function isSideChatRoot(info: SessionInfo | undefined): info is SessionInfo {
 // Desktop has no activity hook; adapt its native root, session-summary and viewed APIs.
 export function installSideChatActivity(data: Data, client: OpenCodeClient, report: (error: unknown) => void) {
   const session = data.session as DesktopSessions
-  const original = { root: session.root, get: session.get, list: session.list, known: session.known, apply: session.apply, view: client.session.view }
+  const original = { root: session.root, get: session.get, list: session.list, known: session.known, apply: session.apply, cost: session.cost, view: client.session.view }
   const controller = new AbortController()
   const parentRoot = (sessionID: string) => {
     const id = original.root(sessionID)
@@ -59,6 +59,19 @@ export function installSideChatActivity(data: Data, client: OpenCodeClient, repo
   const list = () => original.list().map(project)
   const known = original.known ? () => original.known!().map(project) : undefined
   const apply = original.apply ? (infos: readonly SessionInfo[], options?: { reloads: true }) => original.apply!(infos, options).map(project) : undefined
+  const cost = (sessionID: string) => {
+    const base = original.cost(sessionID)
+    const info = original.get(sessionID)
+    if (!info || info.parentID) return base
+    const sides = groups().get(sessionID)
+    if (!sides?.length) return base
+    // Native root costs already include their workers.
+    let total = base
+    for (const side of sides) {
+      if (!side.parentID) total += original.cost(side.id)
+    }
+    return total
+  }
   const view: OpenCodeClient["session"]["view"] = async (input, options) => {
     const sides = groups().get(input.sessionID)
     if (!sides?.length) return original.view(input, options)
@@ -76,6 +89,7 @@ export function installSideChatActivity(data: Data, client: OpenCodeClient, repo
   session.root = root
   session.get = get
   session.list = list
+  session.cost = cost
   if (known) session.known = known
   if (apply) session.apply = apply
   client.session.view = view
@@ -140,6 +154,7 @@ export function installSideChatActivity(data: Data, client: OpenCodeClient, repo
     if (session.root === root) session.root = original.root
     if (session.get === get) session.get = original.get
     if (session.list === list) session.list = original.list
+    if (session.cost === cost) session.cost = original.cost
     if (known && session.known === known) session.known = original.known
     if (apply && session.apply === apply) session.apply = original.apply
     if (client.session.view === view) client.session.view = original.view

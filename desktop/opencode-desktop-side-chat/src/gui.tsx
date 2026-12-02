@@ -14,17 +14,18 @@ import { WorkerCard } from "./worker-card"
 import { loadWorkers, sideChatParent, stopSideChat, syncActive } from "./workers"
 import { latestTurnError, timelineRows } from "./timeline"
 import { conversationLines, legacyLines, shareText } from "./conversation"
-import { readMainContext } from "./main-context"
+import { readMainContextDelta, readMainSnapshot } from "./main-context"
 import styles from "./panel.css?inline"
 import { modelOptions, parseModelPreferences } from "./models"
 import { installSelectionAction } from "./selection-action"
+import { sideChatUsage } from "./usage"
 import { composePromptWithQuotes, createDraftQuote, MAX_QUOTE_LENGTH, type DraftQuote } from "./selection-text"
 import { SideSelectionQuote, type QuoteSelection } from "./side-selection-quote"
 import { filterPrediction, FollowupsContract, hasAssistantReply, latestTurn, shouldAutoSuggest, withLegacyMessages, type FollowupsService } from "./followups"
 import { installSideChatActivity } from "./activity"
 import { ContextMention, mentionKey, mentionPayload, sessionMentions } from "./mentions"
-import { hasRunningDescendant, markSeenIdle, sideTabStatus, type SideTabStatus } from "./unread"
-import { buildTitlePrompt, firstNamingPrompt, isPlaceholderTitle, parseGeneratedTitle, resolveSideChatTitle } from "./titles"
+import { hasRunningDescendant, markSeenIdle, observeWindowActive, sideTabStatus, type SideTabStatus } from "./unread"
+import { buildTitlePrompt, deriveLocalTitle, fallbackLocalTitle, firstNamingPrompt, isPlaceholderTitle, parseGeneratedTitle, pickTitleModel, resolveSideChatTitle } from "./titles"
 
 const ModelPreferences = Ipc.define({
   id: "opencode-desktop-side-chat.models",
@@ -33,6 +34,16 @@ const ModelPreferences = Ipc.define({
 
 const Model = Schema.Struct({ providerID: Schema.String, id: Schema.String, variant: Schema.optional(Schema.String) })
 const LegacyTurn = Schema.Struct({ question: Schema.String, answer: Schema.String })
+const SessionWatermark = Schema.Struct({
+  lastID: Schema.optional(Schema.String),
+  lastDigest: Schema.optional(Schema.String),
+  compactionID: Schema.optional(Schema.String),
+  incomplete: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+})
+const MainContextWatermark = Schema.Struct({
+  main: SessionWatermark,
+  agents: Schema.Record(Schema.String, SessionWatermark),
+})
 const Thread = Schema.Struct({
   turns: Schema.Array(LegacyTurn),
   draft: Schema.String,
@@ -44,6 +55,7 @@ const Thread = Schema.Struct({
   dismissedTurnID: Schema.optional(Schema.NullOr(Schema.String)),
   tabViewedIdle: Schema.optional(Schema.Number),
   model: Schema.optional(Model),
+  contextWatermark: Schema.optional(MainContextWatermark),
   updates: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, afterID: Schema.optional(Schema.String), time: Schema.Number }))),
 })
 
@@ -120,6 +132,8 @@ export default Plugin.define({
     const updateVisibility = () => setVisible(document.visibilityState === "visible")
     document.addEventListener("visibilitychange", updateVisibility)
     onCleanup(() => document.removeEventListener("visibilitychange", updateVisibility))
+    const [windowActive, setWindowActive] = createSignal(false)
+    onCleanup(observeWindowActive(document, window, setWindowActive))
 
     createEffect(() => {
       for (const id of ctx.servers.list()) {
@@ -350,7 +364,16 @@ export default Plugin.define({
         if (main) return { providerID: main.providerID, id: main.modelID, variant: main.variant }
         return data.session.get(session.id)?.model
       }
-      const models = () => (data.location.model.list(location()) ?? []).filter(item => item.enabled)
+      const allModels = () => data.location.model.list(location()) ?? []
+      const models = () => allModels().filter(item => item.enabled)
+      const usage = createMemo(() => {
+        const id = sideID()
+        if (!id) return
+        return sideChatUsage({
+          session: side(), totalCost: data.session.cost(id), messages: messages(),
+          models: allModels(), workerCount: workerIDs().length,
+        })
+      })
       const selectedModel = () => {
         const key = modelKey(model())
         return models().find(item => modelKey(item) === key)
@@ -424,7 +447,8 @@ export default Plugin.define({
         setPendingQuote(undefined)
         setEditingQuoteID(undefined)
       }, { defer: true }))
-      const viewedIdle = createMemo(() => panelVisible() && saved.ready() && !working() ? side()?.time.idle : undefined)
+      const viewedIdle = createMemo(() => windowActive() && panelVisible() && saved.ready() && !working()
+        ? side()?.time.idle : undefined)
       createEffect(() => {
         const idle = viewedIdle()
         if (idle !== undefined && idle > (saved.value?.tabViewedIdle ?? -1)) {
@@ -608,15 +632,34 @@ export default Plugin.define({
         const stillUntitled = () => !signal.aborted && sideID() === id &&
           isPlaceholderTitle(data.session.get(id)?.title) && isPlaceholderTitle(catalogTitle())
         void (async () => {
-          const result = await client.experimental.generate.text({ prompt: buildTitlePrompt(source) }, { signal })
-          const title = parseGeneratedTitle(result.text)
-          if (!title || !stillUntitled()) return
           const current = await client.session.get({ sessionID: id }, { signal })
           if (!stillUntitled()) return
           const serverTitle = current.title?.trim()
           if (serverTitle && !isPlaceholderTitle(serverTitle)) {
             saveCatalogTitle(serverTitle)
             return
+          }
+          let title = deriveLocalTitle(source)
+          let usedLLM = false
+          if (!title) {
+            const cheapModel = pickTitleModel(models(), current.model ?? model())
+            if (cheapModel) {
+              usedLLM = true
+              const result = await client.experimental.generate.text({ prompt: buildTitlePrompt(source), model: cheapModel }, { signal })
+                .catch(() => undefined)
+              title = result && parseGeneratedTitle(result.text)
+            }
+            title ??= fallbackLocalTitle(source)
+          }
+          if (!title || !stillUntitled()) return
+          if (usedLLM) {
+            const latest = await client.session.get({ sessionID: id }, { signal })
+            if (!stillUntitled()) return
+            const latestTitle = latest.title?.trim()
+            if (latestTitle && !isPlaceholderTitle(latestTitle)) {
+              saveCatalogTitle(latestTitle)
+              return
+            }
           }
           await client.session.update({ sessionID: id, title }, { signal }).catch(() => undefined)
           if (!signal.aborted && sideID() === id && isPlaceholderTitle(catalogTitle())) {
@@ -663,7 +706,7 @@ export default Plugin.define({
 
       async function saveMainSnapshot(
         id: string,
-        context: Awaited<ReturnType<typeof readMainContext>>,
+        context: Awaited<ReturnType<typeof readMainSnapshot>>["context"],
         signal: AbortSignal,
       ) {
         await client.experimental.session.instructions.entry.put({
@@ -679,7 +722,7 @@ export default Plugin.define({
           if (existing.agent === "plan") await client.session.switchAgent({ sessionID: thread.sessionID, agent: "build" }, { signal })
           return thread.sessionID
         }
-        const context = await readMainContext(client, session.id, thread.turns, signal)
+        const { context, watermark } = await readMainSnapshot(client, session.id, thread.turns, signal)
         const created = await client.session.create({
           location: location(),
           model,
@@ -698,6 +741,7 @@ export default Plugin.define({
         saved.update(current => {
           current.sessionID = created.id
           current.model = model
+          current.contextWatermark = watermark
         })
         return created.id
       }
@@ -708,9 +752,21 @@ export default Plugin.define({
         if (!id || running() || syncError() || !canOpen(session)) return
         void perform(key, "updating", async () => {
           const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(60_000)])
-          const context = await readMainContext(client, session.id, thread.turns, signal)
-          await saveMainSnapshot(id, context, signal)
+          const delta = await readMainContextDelta(client, session.id, thread.contextWatermark, signal)
+          if (!delta.changed || !delta.text) {
+            if (!thread.contextWatermark) saved.update(current => { current.contextWatermark = delta.watermark })
+            ctx.toast.show({ title: "Already up to date", description: "No new main chat activity since the last sync." })
+            return
+          }
+          await client.session.synthetic({
+            sessionID: id,
+            text: delta.text,
+            description: "Main chat context updated",
+            metadata: { desktopSideChatUpdate: true },
+            resume: false,
+          }, { signal })
           saved.update(current => {
+            current.contextWatermark = delta.watermark
             current.updates = [...(current.updates ?? []), { id: crypto.randomUUID(), afterID: messages().at(-1)?.id, time: Date.now() }]
           })
           succeeded("updating")
@@ -857,6 +913,12 @@ export default Plugin.define({
         }
       }
 
+      function openUsageDetails(info: NonNullable<ReturnType<typeof sideChatUsage>>) {
+        ctx.dialogs.open(() => <ui.Dialog title="Side chat usage"><dl class="oc-side-details">
+          <For each={info.detailRows}>{row => <><dt>{row[0]}</dt><dd>{row[1]}</dd></>}</For>
+        </dl></ui.Dialog>)
+      }
+
       return (
         <section class="oc-side-chat" aria-label="Side chat">
           <header class="oc-side-header oc-side-header-compact">
@@ -874,6 +936,18 @@ export default Plugin.define({
             ]} />
             <ui.Tooltip value="New side chat"><ui.IconButton label="New side chat" icon="plus" size="small" onClick={() => newChat(session)} /></ui.Tooltip>
             <span class="oc-side-header-spacer" />
+            <Show when={usage()}>{info => (
+              <ui.Tooltip placement="bottom" value={
+                <div class="oc-side-usage-tooltip">
+                  <For each={info().tooltipRows}>{row => <div class="oc-side-usage-row"><span>{row[0]}</span><span>{row[1]}</span></div>}</For>
+                  <div class="oc-side-usage-note">Included in main chat total</div>
+                </div>
+              }>
+                <button type="button" class="oc-side-usage" aria-label={info().ariaLabel} onClick={() => openUsageDetails(info())}>
+                  {info().label}
+                </button>
+              </ui.Tooltip>
+            )}</Show>
             <ui.Tooltip value={success() === "updating" ? "Main chat context updated" : "Update from main"}>
               <ui.IconButton icon={success() === "updating" ? "check" : "refresh"} label="Update from main" size="small"
                 busy={activity() === "updating"} disabled={!sideID() || syncError() || !!activity() || running()} onClick={updateFromMain} />

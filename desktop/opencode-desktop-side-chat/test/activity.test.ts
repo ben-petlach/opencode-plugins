@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { test } from "node:test"
-import { createRoot } from "solid-js"
+import { createMemo, createRoot } from "solid-js"
 import { createData, type Data } from "@opencode/client/solid"
 import type { OpenCodeClient, SessionInfo } from "@opencode/client"
 import { installSideChatActivity } from "../src/activity.ts"
@@ -46,7 +46,10 @@ function check(run: (data: Data, client: OpenCodeClient, views: { sessionID: str
         archives.events.on(type, handler)
         return () => { archives.events.off(type, handler) }
       },
-      listen: () => () => {},
+      listen: handler => {
+        archives.events.on("event", handler)
+        return () => { archives.events.off("event", handler) }
+      },
     } })
     read = data.session.get
     try { return Promise.resolve(run(data, client, views, archives)).finally(dispose) }
@@ -60,7 +63,7 @@ const working = (data: Data, id: string) => data.session.list().some(info =>
   data.session.root(info.id) === id,
 )
 
-test("archived legacy side chats mark the native parent indicator without changing execution, family or cost", () => check((data, client) => {
+test("archived legacy side chats mark the native parent indicator and add cost without changing execution or family", () => check((data, client) => {
   const stored = { ...session("side", "main"), cost: 3 }
   data.session.remember({ ...session("main"), cost: 7 })
   data.session.remember(structuredClone(stored))
@@ -71,11 +74,57 @@ test("archived legacy side chats mark the native parent indicator without changi
   assert.equal(data.session.status("main"), "idle")
   assert.equal(data.session.root("side"), "main")
   assert.ok(!data.session.family("main").includes("side"))
-  assert.equal(data.session.cost("main"), 7)
+  assert.equal(data.session.cost("main"), 10)
+  assert.equal(data.session.get("main").cost, 7)
+  assert.equal(data.session.cost("side"), 3)
   assert.deepEqual(data.session.get("side"), stored)
-  assert.equal(stored.parentID, undefined)
+  assert.equal(data.session.get("side").parentID, undefined)
   data.session.setStatus("side", "idle")
   assert.equal(working(data, "main"), false)
+}))
+
+test("main cost counts native descendants and each side chat family once", () => check((data, client) => {
+  for (const info of [
+    { ...session("main"), cost: 7 },
+    { ...session("nativeChild"), parentID: "main", cost: 2 },
+    { ...session("side1", "main"), cost: 3 },
+    { ...session("worker", "main"), parentID: "side1", cost: 5 },
+    { ...session("secondWorker"), parentID: "side1", cost: 11 },
+    { ...session("grandchild"), parentID: "worker", cost: 13 },
+    { ...session("side2", "main"), cost: 17 },
+    { ...session("side2Worker"), parentID: "side2", cost: 19 },
+  ]) data.session.remember(info)
+  installSideChatActivity(data, client, error => { throw error })
+
+  assert.equal(data.session.cost("main"), 77)
+  assert.equal(data.session.cost("side1"), 32)
+  assert.equal(data.session.cost("side2"), 36)
+  assert.equal(data.session.cost("worker"), 5)
+  assert.equal(data.session.cost("nativeChild"), 2)
+  assert.equal(data.session.cost("missing"), 0)
+  assert.deepEqual(new Set(data.session.family("main")), new Set(["main", "nativeChild"]))
+}))
+
+test("live usage events update main and side cost memos for both side-chat roots and workers", () => check((data, client, _views, { events }) => {
+  for (const info of [
+    { ...session("main"), cost: 7 },
+    { ...session("side", "main"), cost: 3 },
+    { ...session("worker"), parentID: "side", cost: 1 },
+  ]) data.session.remember(info)
+  installSideChatActivity(data, client, error => { throw error })
+  const mainCost = createMemo(() => data.session.cost("main"))
+  const sideCost = createMemo(() => data.session.cost("side"))
+  const emitUsage = (sessionID: string, cost: number) => {
+    const type = "session.usage.updated"
+    const tokens = { input: 3, output: 2, reasoning: 0, cache: { read: 0, write: 0 } }
+    events.emit("event", { name: type, details: { type, id: `event-${sessionID}`, created: 10, data: { sessionID, cost, tokens } } })
+  }
+
+  assert.deepEqual([mainCost(), sideCost()], [11, 4])
+  emitUsage("side", 5)
+  assert.deepEqual([mainCost(), sideCost()], [13, 6])
+  emitUsage("worker", 4)
+  assert.deepEqual([mainCost(), sideCost()], [16, 9])
 }))
 
 test("each parent remains working until its last side chat or main execution finishes", () => check((data, client) => {
@@ -242,12 +291,14 @@ test("an older unread side result is not hidden by a newer read result and failu
   assert.equal(data.session.get("main").time.updated, 60)
 }))
 
-test("archived side history hydrates across pages and desktop index readers receive the same summaries", () => check(async (data, client) => {
-  const main = { ...session("main"), time: { created: 1, updated: 10, idle: 10, viewed: 10 } }
-  const side = { ...session("side", "main"), time: { created: 1, updated: 11, idle: 40, viewed: 40, archived: 2 } }
+test("archived side history hydrates across pages, rolls up cost, and restores native cost on unload", () => check(async (data, client) => {
+  const main = { ...session("main"), cost: 7, time: { created: 1, updated: 10, idle: 10, viewed: 10 } }
+  const side = { ...session("side", "main"), cost: 3, time: { created: 1, updated: 11, idle: 40, viewed: 40, archived: 2 } }
+  const worker = { ...session("worker"), parentID: "side", cost: 2, time: { created: 1, updated: 12, archived: 3 } }
   const calls: Parameters<OpenCodeClient["session"]["list"]>[0][] = []
   client.session.list = async input => {
     calls.push(input)
+    if (input?.parentID === "side" && input.archived) return { data: [worker], cursor: {} }
     if (input?.parentID !== null) return { data: [], cursor: {} }
     if (!input.archived) return { data: [main], cursor: {} }
     return input.cursor ? { data: [side], cursor: {} } : { data: [session("older")], cursor: { next: "page2" } }
@@ -255,6 +306,7 @@ test("archived side history hydrates across pages and desktop index readers rece
   const desktop = data.session as typeof data.session & { known: typeof data.session.list; apply: (infos: readonly SessionInfo[]) => SessionInfo[] }
   desktop.known = desktop.list
   desktop.apply = infos => [...infos]
+  const originalCost = data.session.cost
   const uninstall = installSideChatActivity(data, client, error => { throw error })
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(calls.filter(input => input?.parentID === null), [
@@ -266,8 +318,13 @@ test("archived side history hydrates across pages and desktop index readers rece
   assert.equal(unread(data.session.get("main")), false)
   assert.equal(desktop.known().find(info => info.id === "main")?.time.updated, 40)
   assert.equal(desktop.apply([main])[0].time.updated, 40)
+  assert.equal(data.session.cost("main"), 12)
+  assert.equal(data.session.cost("side"), 5)
+  assert.equal(data.session.cost("worker"), 2)
   uninstall()
   assert.deepEqual(desktop.apply([main]), [main])
+  assert.equal(data.session.cost, originalCost)
+  assert.equal(data.session.cost("main"), 7)
 }))
 
 test("reload hydrates inherited-metadata workers and reconciles stale interrupted activity with the server", () => check(async (data, client) => {

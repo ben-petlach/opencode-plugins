@@ -23,6 +23,27 @@ export function sideTabStatus(input: SideTabActivity): SideTabStatus {
   return isSideTabUnread(input) ? "unread" : "idle"
 }
 
+type ActivityEventTarget = Pick<EventTarget, "addEventListener" | "removeEventListener">
+
+export function observeWindowActive(
+  doc: ActivityEventTarget & Pick<Document, "visibilityState" | "hasFocus">,
+  win: ActivityEventTarget,
+  onChange: (active: boolean) => void,
+): () => void {
+  const update = () => onChange(doc.visibilityState === "visible" && doc.hasFocus())
+  const focus = () => onChange(doc.visibilityState === "visible")
+  const blur = () => onChange(false)
+  doc.addEventListener("visibilitychange", update)
+  win.addEventListener("focus", focus)
+  win.addEventListener("blur", blur)
+  update()
+  return () => {
+    doc.removeEventListener("visibilitychange", update)
+    win.removeEventListener("focus", focus)
+    win.removeEventListener("blur", blur)
+  }
+}
+
 export function hasRunningDescendant(
   sessions: readonly { id: string; parentID?: string }[],
   rootID: string,

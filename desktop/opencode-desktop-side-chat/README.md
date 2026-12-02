@@ -6,7 +6,7 @@ Built for OpenCode Desktop 2.3.2. This directory includes the built plugin and i
 2. Open your global OpenCode config at `~/.config/opencode/opencode.json` or its JSONC equivalent. Add the absolute path to this plugin folder (`desktop/opencode-desktop-side-chat` in a repository clone) to the existing `plugins` array. The path should point to the folder containing `package.json`. Replace any previous Side Chat plugin path with this version so only one copy is configured.
 3. Reopen OpenCode Desktop. In an existing chat, type `/sidechat`.
 
-The first side message takes a snapshot of the main chat. Click **Update from main** to refresh that snapshot. Use **Share with agent** to put the side conversation in the main composer for review before sending.
+The first side message takes a snapshot of the main chat. Click **Update from main** to send new or changed main-chat activity since the last sync while keeping the initial snapshot intact. Use **Share with agent** to put the side conversation in the main composer for review before sending.
 
 To rebuild from source with Node.js 22, run `npm ci --legacy-peer-deps --ignore-scripts`, `npm run check`, and `npm run build` in this plugin folder. Run the tests with `node --conditions=browser --experimental-strip-types --test test/*.test.ts`.
 
@@ -14,8 +14,11 @@ To rebuild from source with Node.js 22, run `npm ci --legacy-peer-deps --ignore-
 
 - With the compatible OpenCode Desktop Follow-ups plugin enabled, Side Chat suggests next prompts. Use `/suggest-next` to regenerate or the accept shortcut to insert a suggestion into an empty draft without sending it.
 - Select text in a side transcript and choose **Quote**. Add an optional comment, then attach the quote to that side chat’s draft.
-- Each side tab shows a spinner while it or a worker is running, then an unread dot if its response finished out of view. Opening the main chat does not clear that dot.
-- Side chats use concise titles from their first request, preferring OpenCode’s native title and falling back to a generated title when needed.
+- Each side tab shows a spinner while it or a worker is running, then an unread dot if its response finished out of view (including while the window is unfocused). Opening the main chat does not clear that dot.
+- Side-chat and worker costs roll up into the parent main chat’s native total cost (header and Context tab) without adding side chats to native sub-agent lists.
+- The Side Chat header shows the active side chat’s context usage and cost, with a hover breakdown tooltip and click-through **Side chat usage** dialog.
+- **Update from main** tracks a per-side-chat watermark and delivers only new or changed main/sub-agent activity (or a post-compaction/revert refresh) as a non-resuming synthetic update, showing **Already up to date** when nothing changed.
+- Side chats use concise titles from their first request, preferring OpenCode’s native title, deriving short/shell titles locally, and falling back to a low-cost enabled model (with a local fallback) when needed.
 
 ## Local model-picker update
 

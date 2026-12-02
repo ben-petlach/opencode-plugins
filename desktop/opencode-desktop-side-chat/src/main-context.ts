@@ -1,7 +1,7 @@
 import type { OpenCodeClient } from "@opencode/client"
-import { mainContext, type AgentContext, type Turn } from "./conversation.ts"
+import { captureMainContextWatermark, mainContext, mainContextDelta, type AgentContext, type MainContextWatermark, type Turn } from "./conversation.ts"
 
-export async function readMainContext(client: OpenCodeClient, sessionID: string, legacy: readonly Turn[], signal: AbortSignal) {
+async function loadMainContextData(client: OpenCodeClient, sessionID: string, signal: AbortSignal) {
   const messages = await client.session.context({ sessionID }, { signal })
   const agents: AgentContext[] = []
   const visited = new Set([sessionID])
@@ -27,7 +27,21 @@ export async function readMainContext(client: OpenCodeClient, sessionID: string,
       } while (cursor)
     }
   }
-  const snapshot = mainContext(messages, legacy, agents)
-  if (agents.length === limit) snapshot.note += ` The overview reached its ${limit}-sub-agent limit; use the live tools to inspect beyond it.`
-  return snapshot
+  return { messages, agents, limit, limitReached: agents.length === limit }
+}
+
+export async function readMainContext(client: OpenCodeClient, sessionID: string, legacy: readonly Turn[], signal: AbortSignal) {
+  return (await readMainSnapshot(client, sessionID, legacy, signal)).context
+}
+
+export async function readMainSnapshot(client: OpenCodeClient, sessionID: string, legacy: readonly Turn[], signal: AbortSignal) {
+  const { messages, agents, limit, limitReached } = await loadMainContextData(client, sessionID, signal)
+  const context = mainContext(messages, legacy, agents)
+  if (limitReached) context.note += ` The overview reached its ${limit}-sub-agent limit; use the live tools to inspect beyond it.`
+  return { context, watermark: captureMainContextWatermark(messages, agents) }
+}
+
+export async function readMainContextDelta(client: OpenCodeClient, sessionID: string, previous: MainContextWatermark | undefined, signal: AbortSignal) {
+  const { messages, agents, limit, limitReached } = await loadMainContextData(client, sessionID, signal)
+  return mainContextDelta(messages, agents, previous, limitReached ? { agentLimitReached: limit } : undefined)
 }

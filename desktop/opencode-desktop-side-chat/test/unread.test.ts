@@ -1,6 +1,53 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { hasRunningDescendant, isSideTabUnread, markSeenIdle, sideTabStatus } from "../src/unread.ts"
+import { hasRunningDescendant, isSideTabUnread, markSeenIdle, observeWindowActive, sideTabStatus } from "../src/unread.ts"
+
+function watchWindow(visibilityState: DocumentVisibilityState, focused: boolean) {
+  const doc = Object.assign(new EventTarget(), { visibilityState, hasFocus: () => focused })
+  const win = new EventTarget()
+  const activity: boolean[] = []
+  const stop = observeWindowActive(doc, win, active => activity.push(active))
+  return { doc, win, activity, stop }
+}
+
+test("a window starts active only when visible and focused", () => {
+  assert.deepEqual(watchWindow("visible", false).activity, [false])
+  assert.deepEqual(watchWindow("visible", true).activity, [true])
+  assert.deepEqual(watchWindow("hidden", true).activity, [false])
+})
+
+test("blur and focus update activity even if hasFocus is stale", () => {
+  const blurred = watchWindow("visible", true)
+  blurred.win.dispatchEvent(new Event("blur"))
+  assert.deepEqual(blurred.activity, [true, false])
+
+  const focused = watchWindow("visible", false)
+  focused.win.dispatchEvent(new Event("focus"))
+  focused.doc.visibilityState = "hidden"
+  focused.win.dispatchEvent(new Event("focus"))
+  assert.deepEqual(focused.activity, [false, true, false])
+})
+
+test("visibility changes recheck document focus", () => {
+  const { doc, activity } = watchWindow("visible", true)
+  doc.visibilityState = "hidden"
+  doc.dispatchEvent(new Event("visibilitychange"))
+  doc.visibilityState = "visible"
+  doc.hasFocus = () => false
+  doc.dispatchEvent(new Event("visibilitychange"))
+  doc.hasFocus = () => true
+  doc.dispatchEvent(new Event("visibilitychange"))
+  assert.deepEqual(activity, [true, false, false, true])
+})
+
+test("stopping window observation removes all listeners", () => {
+  const { doc, win, activity, stop } = watchWindow("visible", false)
+  stop()
+  doc.dispatchEvent(new Event("visibilitychange"))
+  win.dispatchEvent(new Event("focus"))
+  win.dispatchEvent(new Event("blur"))
+  assert.deepEqual(activity, [false])
+})
 
 test("running side tabs and tabs with active workers are not unread", () => {
   assert.equal(isSideTabUnread({ running: true, idle: 20, tabViewedIdle: 10 }), false)
